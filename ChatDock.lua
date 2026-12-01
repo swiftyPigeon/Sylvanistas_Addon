@@ -22,6 +22,7 @@ Dock.CRAFT_ICON = "Interface\\Icons\\Trade_BlackSmithing" -- the Crafters' own (
 local win, button          -- the small chat and its button
 local cwin                 -- the small Crafters window (2026-11-13; opened from the small chat's title bar)
 local nwin                 -- 1.3.6: the small Nearby window (Finder.lua), from the same title bar
+local gwin                 -- 1.4.0: the small Group Finder window (GroupFinder.lua), the candle in the title bar
 
 local function Saved(key)
 	ns.db[key] = type(ns.db[key]) == "table" and ns.db[key] or {}
@@ -229,6 +230,31 @@ local function Build()
 	end)
 	nb:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	f.nearbyButton = nb
+	-- 1.4.0 (the user): the Group Finder's candle (the banner picture's, GroupFinder.ICON) left of the
+	-- spyglass: the small Group Finder window opens and closes beside the chat.
+	local eb = CreateFrame("Button", nil, f)
+	eb:SetSize(16, 16)
+	eb:SetPoint("RIGHT", nb, "LEFT", -6, 0)
+	eb:SetFrameLevel(f:GetFrameLevel() + 10)
+	local eye = (ns.GroupFinder and ns.GroupFinder.ICON) or "Interface\\AddOns\\Sylvanistas\\media\\candle128"
+	eb.icon = eb:CreateTexture(nil, "ARTWORK")
+	eb.icon:SetAllPoints()
+	eb.icon:SetTexture(eye)
+	-- (Uncut: the candle is a picture, not a game icon with a border to trim; its flame is near the top.)
+	eb.glow = eb:CreateTexture(nil, "HIGHLIGHT")
+	eb.glow:SetAllPoints()
+	eb.glow:SetTexture(eye)
+	eb.glow:SetBlendMode("ADD")
+	eb.glow:SetAlpha(0.4)
+	eb:SetScript("OnClick", function() ns.SafeCall("group window", Dock.ToggleGroup) end)
+	eb:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine(L.GF_TITLE, 1, 0.82, 0)
+		GameTooltip:AddLine(L.GF_BUTTON_TIP, 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	eb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	f.groupButton = eb
 	-- 1.3.5 (the user): "Close after sending", a tick box in the title bar right of the round logo,
 	-- off by default, kept in ns.db.chatDockAutoClose. On: a line sent, an empty Enter or Escape in
 	-- the box closes the small chat, as the game's chat box does (CHAT_BOX_DONE below).
@@ -262,6 +288,7 @@ local function Build()
 		ns.ChatWindow.Detach(self)
 		if cwin then cwin:Hide() end -- (its X closes both: the Crafters hang on it)
 		if nwin then nwin:Hide() end -- (and Nearby, 1.3.6)
+		if gwin then gwin:Hide() end -- (and the Group Finder, 1.4.0)
 	end)
 	win = f
 	return f
@@ -371,6 +398,7 @@ function Dock.OpenCrafters()
 	if not Dock.IsShown() then Dock.Open() end -- (they hang on the chat)
 	if not Dock.IsShown() then return end
 	if nwin then nwin:Hide() end -- (1.3.6: one window beside the chat at a time)
+	if gwin then gwin:Hide() end
 	BuildCrafters():Show()
 	Dock.RedrawCrafters()
 	Dock.Paint()
@@ -504,6 +532,7 @@ function Dock.OpenNearby()
 	if not Dock.IsShown() then Dock.Open() end
 	if not Dock.IsShown() then return end
 	if cwin then cwin:Hide() end -- (one window beside the chat at a time)
+	if gwin then gwin:Hide() end
 	BuildNearby():Show()
 	Dock.RedrawNearby()
 	Dock.Paint()
@@ -520,6 +549,60 @@ function Dock.NearbyToMain()
 end
 
 ns.On("FINDER_CHANGED", function() ns.SafeCall("nearby window", Dock.RedrawNearby) end)
+
+---------------------------------------------------------------------------
+-- 1.4.0 (the user): the small Group Finder window, hung on the small chat as Nearby's is (one of the
+-- three beside it at a time). Its page is GroupFinder.lua's (GF.NewPane), the same as in the game's
+-- Looking For Group window.
+---------------------------------------------------------------------------
+
+local function BuildGroup()
+	if gwin then return gwin end
+	Build()
+	local f = Window("SylvanistasGroupDock", "groupDock", L.GF_TITLE, 0, function() if gwin then gwin:Hide() end end, L.GF_BUTTON_TIP)
+	f.switchButton:Hide()
+	f:SetClampedToScreen(false)
+	f:SetScript("OnDragStart", function() win:StartMoving() end)
+	f:SetScript("OnDragStop", function()
+		win:StopMovingOrSizing()
+		Remember(win, "chatDock")
+	end)
+	f.grip:SetScript("OnMouseDown", function() f:StartSizing("RIGHT") end)
+	f.grip:SetScript("OnMouseUp", function()
+		f:StopMovingOrSizing()
+		Saved("groupDock").w = math.floor(f:GetWidth() + 0.5)
+		f:ClearAllPoints()
+		f:SetPoint("TOPLEFT", win, "TOPRIGHT", Dock.CRAFT_GAP, 0)
+		f:SetPoint("BOTTOMLEFT", win, "BOTTOMRIGHT", Dock.CRAFT_GAP, 0)
+	end)
+	f:ClearAllPoints()
+	f:SetPoint("TOPLEFT", win, "TOPRIGHT", Dock.CRAFT_GAP, 0)
+	f:SetPoint("BOTTOMLEFT", win, "BOTTOMRIGHT", Dock.CRAFT_GAP, 0)
+	f:SetWidth(Clamp(tonumber(Saved("groupDock").w) or Dock.WIDTH, Dock.WIDTH_MIN, Dock.WIDTH_MAX))
+	f.pane = ns.GroupFinder.NewPane(f, "SylvanistasGroupDockPane", 20)
+	gwin = f
+	return f
+end
+
+function Dock.GroupShown() return gwin ~= nil and gwin:IsShown() end
+
+function Dock.OpenGroup()
+	if not ns.IsMember() then
+		ns.Print(L.MEMBERS_ONLY)
+		return
+	end
+	if not ns.GroupFinder then return ns.Print(L.RESTART_NEEDED) end
+	if not Dock.IsShown() then Dock.Open() end
+	if not Dock.IsShown() then return end
+	if cwin then cwin:Hide() end -- (one window beside the chat at a time)
+	if nwin then nwin:Hide() end
+	BuildGroup():Show()
+	Dock.Paint()
+end
+
+function Dock.ToggleGroup()
+	if Dock.GroupShown() then gwin:Hide() else Dock.OpenGroup() end
+end
 
 ---------------------------------------------------------------------------
 -- The docked button: over PUG Social's when it is there, else over the game's social button.
@@ -617,6 +700,10 @@ function Dock.Paint()
 	local nb = win and win.nearbyButton
 	if nb then
 		if Dock.NearbyShown() then nb:LockHighlight() else nb:UnlockHighlight() end
+	end
+	local eb = win and win.groupButton
+	if eb then
+		if Dock.GroupShown() then eb:LockHighlight() else eb:UnlockHighlight() end
 	end
 end
 

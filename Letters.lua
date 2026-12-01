@@ -23,7 +23,7 @@ ns.Letters = Letters
 local SizedFont -- (below)
 
 -- Every version with a letter, newest first.
-Letters.LIST = { "1.3.9", "1.3.8", "1.3.7", "1.3.5", "1.3.4", "1.3.3", "1.3.2", "1.3.1", "1.3.0", "1.2.21" }
+Letters.LIST = { "1.4.0", "1.3.9", "1.3.8", "1.3.7", "1.3.5", "1.3.4", "1.3.3", "1.3.2", "1.3.1", "1.3.0", "1.2.21" }
 -- A letter's sections, in order, when it has more than its own. 1.2.21 is the first release with
 -- letters: it also tells 1.2.2's changes and 1.2.20's (never released on its own).
 -- 1.3.7 also tells 1.3.6 (released without a letter; written for 1.3.7.1, the user, 2026-11-23).

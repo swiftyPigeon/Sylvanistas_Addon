@@ -943,6 +943,10 @@ Grouped.ROSTER_EVERY = 0.2   -- how often the labels follow the list (scrolling,
 Grouped.COUNTS_EVERY = 60    -- the counts worked out again at most this often (or on a new report)
 
 local overlay, labels, cached, cachedAt = nil, {}, nil, -math.huge
+-- 1.4.0 (the user, 2026-11-30: the counts showed over the Sylvanistas window): the numbers live on a frame
+-- of the roster's own list (`host`), so whatever covers the Guild window covers them too. `overlay` only
+-- runs the timer.
+local host
 local warned = false
 
 local function Counts()
@@ -972,10 +976,20 @@ local function RosterList()
 	return box
 end
 
+local function Host(box)
+	if host and host:GetParent() == box then return host end
+	if host then host:Hide() wipe(labels) end
+	host = CreateFrame("Frame", nil, box)
+	host:SetAllPoints(box)
+	host:SetFrameLevel((box:GetFrameLevel() or 1) + 20) -- (over the rows, under any window over the Guild window)
+	host:EnableMouse(false)
+	return host
+end
+
 local function Label(i)
 	local fs = labels[i]
 	if fs then return fs end
-	fs = overlay:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	fs = host:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	fs:SetJustifyH("RIGHT")
 	fs:SetShadowOffset(1, -1)
 	labels[i] = fs
@@ -987,6 +1001,7 @@ local function Place()
 	if not IsOfficer() then return end
 	local box = RosterList()
 	if not box then return end
+	Host(box)
 	local counts, n = Counts(), 0
 	local ok, err = pcall(box.ForEachFrame, box, function(row)
 		if not (row and row.IsVisible and row:IsVisible()) then return end
@@ -1014,8 +1029,8 @@ end
 function Grouped.RosterLabels()
 	if overlay then return overlay end
 	overlay = CreateFrame("Frame", nil, UIParent)
-	overlay:SetAllPoints(UIParent)
-	overlay:SetFrameStrata("HIGH")
+	overlay:SetSize(1, 1)
+	overlay:SetPoint("TOPLEFT")
 	overlay:EnableMouse(false)
 	local acc = 0
 	overlay:SetScript("OnUpdate", function(_, elapsed)

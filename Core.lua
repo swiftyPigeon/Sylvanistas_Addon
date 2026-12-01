@@ -24,7 +24,7 @@ ns.BLOCKED_GUILDS = {                          -- guilds cut off for good, whate
 }
 
 ns.NAME = "Sylvanistas"
-ns.VERSION = "1.3.9"
+ns.VERSION = "1.4.0"
 ns.PREFIX = "SYLVANISTAS"        -- addon message prefix (max 16 chars)
 ns.CHANNEL = "SylvanistasNet"    -- hidden chat channel (Alliance: unused, the addon is Horde-only)
 ns.CHANNEL_HORDE = "SylvanistasNetH" -- the Horde's hidden chat channel, shared by every Sylvanistas guild
@@ -82,6 +82,16 @@ function ns.Ago(t)
 	if d < 60 then return L.AGO_SEC:format(d) end
 	if d < 3600 then return L.AGO_MIN:format(math.floor(d / 60)) end
 	return L.AGO_HOUR:format(math.floor(d / 3600))
+end
+
+-- 1.4.0 (bug 4): whether any of the values is one the game keeps from add-ons (a secret value, Forever's
+-- combat and chat data): reading, comparing or indexing one taints and errors, so a handler drops it first.
+function ns.IsSecret(...)
+	if type(issecretvalue) ~= "function" then return false end
+	for i = 1, select("#", ...) do
+		if issecretvalue((select(i, ...))) == true then return true end
+	end
+	return false
 end
 
 -- At most n bytes of s, never half a letter (an accented letter is two bytes or more).
@@ -2396,7 +2406,11 @@ SlashCmdList.SYLVANISTAS = function(input)
 			-- 1.1: "rotate" is the King's rotation of the army's key (Keys.lua), never a key: anyone
 			-- else is told so (and a /reload before the restart the new file needs), and no guild is
 			-- sealed with that word.
-			if rest:lower() == "rotate" then
+			-- 1.4.0: /syl key ask [name]: a guild without the key asks a key giver (Keys.IsKeyGiver).
+			local askWord, askName = rest:match("^(%S+)%s*(.-)$")
+			if askWord and askWord:lower() == "ask" then
+				if ns.Keys.missing or not ns.Keys.AskPrompt then ns.Print(L.RESTART_NEEDED) else ns.Keys.AskPrompt(askName) end
+			elseif rest:lower() == "rotate" then
 				if ns.Keys.missing then
 					ns.Print(L.RESTART_NEEDED)
 				elseif ns.Keys.CanRotate() then
@@ -2480,6 +2494,9 @@ SlashCmdList.SYLVANISTAS = function(input)
 			ns.Link.Slash(rest)
 		elseif cmd == "party" then
 			ns.Party.Slash(rest) -- Sylvanistas: party invites (Party.lua)
+		elseif cmd == "dungeon" or cmd == "dungeons" then
+			-- 1.4.0: the Group Finder (GroupFinder.lua): its small window; "ask on|off" the role checks.
+			if ns.GroupFinder then ns.GroupFinder.Slash(rest) else ns.Print(L.RESTART_NEEDED) end
 		elseif cmd == "partyauto" then
 			ns.Party.SlashAuto(rest)
 		elseif cmd == "lfg" or cmd == "board" or cmd == "camp" or cmd == "camps" or cmd == "week" then

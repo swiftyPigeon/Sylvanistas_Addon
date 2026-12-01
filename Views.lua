@@ -635,6 +635,20 @@ function Views.Render(content, lines, layout)
 			end
 			for k = slots + 1, #r.items do r.items[k]:Hide() end
 			height = math.ceil(math.max(1, slots) / columns) * size + 4
+		elseif line.draw then
+			-- 1.4.0: a picture of its own (the Crypt's chart): line.draw(canvas, width) draws on a frame of
+			-- the row and returns its height.
+			r.left:Hide()
+			r.right:Hide()
+			r.info:Hide(); r.cut = nil
+			for c = 1, 4 do r.cols[c]:Hide() end
+			for c = 1, 4 do r.cells[c]:Hide() end
+			r.canvas = r.canvas or CreateFrame("Frame", nil, r)
+			r.canvas:SetAllPoints(r)
+			r.canvas:Show()
+			local ok, h = pcall(line.draw, r.canvas, width)
+			height = ok and type(h) == "number" and h or rowH
+			if not ok then ns.Log("chart: %s", tostring(h)) end
 		elseif line.cols then
 			r.left:Hide()
 			r.right:Hide()
@@ -701,6 +715,7 @@ function Views.Render(content, lines, layout)
 			end
 		end
 		if not line.items then for k = 1, #(r.items or {}) do r.items[k]:Hide() end end
+		if not line.draw and r.canvas then r.canvas:Hide() end
 		if line.cols or line.items then Views.RowActions(r, nil, rowH) end
 		r:SetHeight(height)
 		r:EnableMouse(line.onClick ~= nil or line.onRightClick ~= nil or line.tooltip ~= nil or r.cut == true)
@@ -1214,6 +1229,218 @@ local function Trend(change)
 end
 Views.Trend = Trend
 
+-- 1.4.0 (the user, 2026-11-30): the Crypt's chart. For each day kept (Data.Days, up to 30, oldest at the
+-- left): a dot for <Sylvanistas>'s members in bone and one for its alt guild's in crimson (bars were too
+-- loud), and a blue-purple line through the day's peak online, all on one scale (its top on the left).
+-- Under each day its date, the month under it in grey where it starts or changes.
+Views.CHART_H = 140
+Views.CHART_BONE = { 0.89, 0.85, 0.74 }
+Views.CHART_CRIMSON = { 0.5, 0.06, 0.09 } -- (darker: the brighter red hurt the eye, the user, 2026-11-30)
+Views.CHART_PEAK = { 0.56, 0.5, 1 }
+Views.CHART_DOT = 5 -- (7 would read as a band after a few days, the user, 2026-11-30)
+Views.CHART_MIN_H = 110     -- never shorter than this (the page scrolls then)
+Views.CHART_BELOW = 40      -- room kept under it for the lines after it (Tonight's count)
+Views.CHART_PEAK_TOP = 60   -- the online scale's top at least (the user's most seen at once, 2026-11-30)
+Views.CHART_TICKS = 2       -- grid lines above the floor (4 crowded its numbers in a short chart, 2026-11-30)
+-- A round step at least v: 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5 or 8 times a power of ten (whole numbers only).
+function Views.NiceStep(v)
+	v = math.max(1, v or 1)
+	local p = 10 ^ math.floor(math.log10(v))
+	for _, m in ipairs({ 1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10 }) do
+		local step = m * p
+		if step >= v and step == math.floor(step) then return step end
+	end
+	return 10 * p
+end
+local function Pool(canvas, kind)
+	canvas.pools = canvas.pools or {}
+	local p = canvas.pools[kind]
+	if not p then p = { n = 0 } canvas.pools[kind] = p end
+	return p
+end
+local function Take(canvas, kind, make)
+	local p = Pool(canvas, kind)
+	p.n = p.n + 1
+	local x = p[p.n]
+	if not x then x = make() p[p.n] = x end
+	x:Show()
+	return x
+end
+local function MonthDay(key)
+	local y, m, d = tostring(key):match("^(%d+)%-(%d+)%-(%d+)$")
+	if not y or type(date) ~= "function" or type(time) ~= "function" then return tostring(key) end
+	return date("%b %d", time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 }))
+end
+function Views.DrawDailyChart(canvas, width)
+	for _, p in pairs(canvas.pools or {}) do
+		for i = 1, #p do p[i]:Hide() end
+		p.n = 0
+	end
+	local days = ns.Data.Days()
+	-- Its height: what the page has left under it (no scrolling for it, the user, 2026-11-30), less two
+	-- rows for the lines after it; never under CHART_MIN_H.
+	local H = Views.CHART_H
+	local row = canvas:GetParent()
+	local content = row and row:GetParent()
+	local scroll = content and content:GetParent()
+	local viewH = scroll and scroll.GetHeight and scroll:GetHeight()
+	if viewH and viewH > 0 and row.top then
+		H = math.max(Views.CHART_MIN_H, math.min(Views.CHART_H, math.floor(viewH - row.top - Views.CHART_BELOW)))
+	end
+	local left, right, top, bottom = 34, 30, 18, 28
+	local plotW, plotH = math.max(60, width - left - right), H - top - bottom
+	-- Two scales on the same grid lines: members on the left, peak online (blue-purple) on the right
+	-- (the user, 2026-11-30: one scale squashed 25 online under 219 members). Each a round step x TICKS.
+	local members, peaks = 1, 1
+	for _, d in ipairs(days) do
+		members = math.max(members, d.main or 0, d.alt or 0)
+		peaks = math.max(peaks, d.peak or 0)
+	end
+	local stepM = Views.NiceStep(members * 1.1 / Views.CHART_TICKS)
+	-- (Online: 0 to CHART_PEAK_TOP at least, the most seen at once so far, the user, 2026-11-30; a higher
+	-- peak in the 30 days kept moves the top up to the next round step by itself.)
+	local stepP = Views.NiceStep(math.max(peaks * 1.05, Views.CHART_PEAK_TOP) / Views.CHART_TICKS)
+	local max, maxP = stepM * Views.CHART_TICKS, stepP * Views.CHART_TICKS
+	local slots = ns.Data.HISTORY_DAYS
+	local slotW = plotW / slots
+	local function Tex(layer)
+		return Take(canvas, "tex" .. layer, function() return canvas:CreateTexture(nil, layer) end)
+	end
+	-- Round (the user, 2026-11-30): a white square under the map's round mask, coloured by SetVertexColor.
+	local function RoundTex()
+		return Take(canvas, "round", function()
+			local t = canvas:CreateTexture(nil, "ARTWORK")
+			t:SetTexture("Interface\\Buttons\\WHITE8x8")
+			local mask = ns.Map and ns.Map.MASK
+			if not (mask and t.SetMask and pcall(t.SetMask, t, mask)) then t:SetTexture("Interface\\COMMON\\Indicator-Gray") end
+			return t
+		end)
+	end
+	local function Text(justify)
+		return Take(canvas, "text" .. justify, function()
+			local fs = canvas:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			fs:SetJustifyH(justify)
+			return fs
+		end)
+	end
+	-- The grid: the floor, and a faint line at each step, its members' value on the left (grey) and its
+	-- peak online value on the right (blue-purple, dimmed). (The user, 2026-11-30: keep these; the chart
+	-- is never short enough to crowd them, CHART_MIN_H.)
+	local P = Views.CHART_PEAK
+	for k = 0, Views.CHART_TICKS do
+		local y = bottom + plotH * k / Views.CHART_TICKS
+		local line = Tex("BORDER")
+		line:SetColorTexture(1, 1, 1, k == 0 and 0.25 or 0.07)
+		line:ClearAllPoints()
+		line:SetPoint("BOTTOMLEFT", canvas, "BOTTOMLEFT", left, y)
+		line:SetSize(plotW, 1)
+		local lt = Text("RIGHT")
+		lt:ClearAllPoints()
+		lt:SetPoint("RIGHT", canvas, "BOTTOMLEFT", left - 4, y)
+		lt:SetText("|cff8a8a8a" .. (stepM * k) .. "|r")
+		local rt = Text("LEFT")
+		rt:ClearAllPoints()
+		rt:SetPoint("LEFT", canvas, "BOTTOMLEFT", left + plotW + 4, y)
+		rt:SetText(("|cff%02x%02x%02x%s|r"):format(P[1] * 200, P[2] * 200, P[3] * 200, tostring(stepP * k)))
+	end
+	local today = {} -- today's peak: { y, x, n, c }
+	-- The legend, along the top, piece by piece: its swatches drawn as the chart's own marks (round for
+	-- the guilds, square for the peak, the user, 2026-11-30: they must look the same in both places).
+	-- Which scale each counts on: Population (the grey numbers on the left), Online (the blue-purple on
+	-- the right).
+	local lx = left
+	local function Word(text)
+		local fs = Text("LEFT")
+		fs:ClearAllPoints()
+		fs:SetPoint("TOPLEFT", canvas, "TOPLEFT", lx, -2)
+		fs:SetText(text)
+		lx = lx + (fs:GetStringWidth() or 40) + 4
+	end
+	local function Mark(c, round)
+		local t = round and RoundTex() or Tex("ARTWORK")
+		if round then t:SetVertexColor(c[1], c[2], c[3], 1) else t:SetColorTexture(c[1], c[2], c[3], 1) end
+		t:ClearAllPoints()
+		t:SetPoint("TOPLEFT", canvas, "TOPLEFT", lx, -4)
+		t:SetSize(Views.CHART_DOT, Views.CHART_DOT)
+		lx = lx + Views.CHART_DOT + 3
+	end
+	Word("|cff8a8a8a" .. L.CHART_AXIS_POP .. ":|r")
+	Mark(Views.CHART_BONE, true)
+	Word(ns.KING_GUILD[ns.faction or "Alliance"] or "Sylvanistas")
+	lx = lx + 4
+	Mark(Views.CHART_CRIMSON, true)
+	Word(ns.ALT_GUILD[ns.faction or "Alliance"] or "Underground")
+	lx = lx + 14
+	Word(("|cff%02x%02x%02x"):format(P[1] * 200, P[2] * 200, P[3] * 200) .. L.CHART_AXIS_ONLINE .. ":|r")
+	Mark(P, false)
+	Word(L.CHART_PEAK)
+	-- The days.
+	local last
+	for i, d in ipairs(days) do
+		local x = left + (i - 1) * slotW + slotW / 2
+		for _, v in ipairs({ { d.main, Views.CHART_BONE }, { d.alt, Views.CHART_CRIMSON } }) do
+			if v[1] and v[1] > 0 then
+				local dot = RoundTex()
+				dot:SetVertexColor(v[2][1], v[2][2], v[2][3], 1)
+				dot:ClearAllPoints()
+				dot:SetPoint("CENTER", canvas, "BOTTOMLEFT", x, bottom + plotH * v[1] / max)
+				dot:SetSize(Views.CHART_DOT, Views.CHART_DOT)
+			end
+		end
+		-- The date under the day: its number, the month under it (grey) where it starts or changes.
+		local dayNum, month = tostring(d.key):match("%-%d+%-(%d+)$"), MonthDay(d.key):match("^(%S+)")
+		local dt = Text("CENTER")
+		dt:ClearAllPoints()
+		dt:SetPoint("TOP", canvas, "BOTTOMLEFT", x, bottom - 3)
+		dt:SetText(tostring(tonumber(dayNum) or ""))
+		if i == 1 or month ~= MonthDay(days[i - 1].key):match("^(%S+)") then
+			local mt = Text("CENTER")
+			mt:ClearAllPoints()
+			mt:SetPoint("TOP", dt, "BOTTOM", 0, -1)
+			mt:SetText("|cff8a8a8a" .. (month or "") .. "|r")
+		end
+		if d.peak then
+			local py = bottom + plotH * d.peak / maxP
+			local dot = Tex("OVERLAY")
+			dot:SetColorTexture(Views.CHART_PEAK[1], Views.CHART_PEAK[2], Views.CHART_PEAK[3], 1)
+			dot:ClearAllPoints()
+			dot:SetPoint("CENTER", canvas, "BOTTOMLEFT", x, py)
+			dot:SetSize(4, 4)
+			if last and canvas.CreateLine then
+				local seg = Take(canvas, "line", function() return canvas:CreateLine(nil, "OVERLAY") end)
+				seg:SetColorTexture(Views.CHART_PEAK[1], Views.CHART_PEAK[2], Views.CHART_PEAK[3], 0.9)
+				seg:SetThickness(2)
+				seg:SetStartPoint("BOTTOMLEFT", canvas, last.x, last.y)
+				seg:SetEndPoint("BOTTOMLEFT", canvas, x, py)
+			end
+			last = { x = x, y = py }
+			if i == #days then today[#today + 1] = { y = py, x = x, n = d.peak, c = P } end
+		end
+	end
+	-- Today's peak beside its dot (the guilds' sizes are in the rows above it, the user, 2026-11-30).
+	for _, t in ipairs(today) do
+		local v = Text("LEFT")
+		v:ClearAllPoints()
+		v:SetPoint("LEFT", canvas, "BOTTOMLEFT", t.x + 6, t.y)
+		v:SetText(("|cff%02x%02x%02x%d|r"):format(t.c[1] * 255, t.c[2] * 255, t.c[3] * 255, t.n))
+	end
+	return H
+end
+function Views.DailyChartLine()
+	return {
+		draw = Views.DrawDailyChart,
+		tooltip = function(tt)
+			tt:AddLine(L.CHART_TITLE, 1, 0.82, 0)
+			tt:AddLine(L.CHART_TIP, 1, 1, 1, true)
+			local days = ns.Data.Days()
+			for i = #days, math.max(1, #days - 6), -1 do
+				local d = days[i]
+				tt:AddDoubleLine(MonthDay(d.key), L.CHART_DAY:format(d.main or 0, d.alt or 0, d.peak or 0), 0.8, 0.8, 0.8, 1, 1, 1)
+			end
+		end,
+	}
+end
+
 -- Tonight's count on this client (Data.SampleEvening), one grey line under the list, the zones in
 -- its tooltip; nil before the first sample.
 local function EveningLine()
@@ -1346,6 +1573,11 @@ local function PlayersFound(e, q, own, swept)
 	for _, p in ipairs(g.capped or {}) do Add({ name = p.name, realm = g.realm, level = p.level, class = p.class }) end
 	if e.name == own then
 		for _, m in ipairs(ns.Roster.online or {}) do Add({ name = m.name, label = m.rank, level = m.level, class = m.class, zone = m.zone, online = true }) end
+		-- 1.4.0 (the user, 2026-11-30: "I search for some guild members and they don't show up"): the
+		-- offline ones too, from the whole roster (online ones above, found first).
+		for _, m in ipairs(ns.Roster.members or {}) do
+			if not m.online then Add({ name = m.name, label = m.rank, level = m.level, class = m.class, online = false, days = m.days }) end
+		end
 	else
 		for _, p in ipairs(swept[e.name] or {}) do
 			Add({ name = SeenName(p.name), level = p.level, class = ns.Roster.ClassCode(p.class), zone = p.zone and ns.Zones.KeyForName(p.zone), online = true })
@@ -1368,7 +1600,7 @@ end
 
 -- `q`, the search (Views.Query): "recruiting" (every guild with room), the zones whose name holds
 -- it (1.1), then the guilds whose name or Lord holds it, and those where it finds a Captain, a
--- player of the top five or one seen online (under its row), the reported ones then the ones only
+-- player of the top five, one seen online or (our own guild, 1.4.0) any member (under its row), the reported ones then the ones only
 -- seen (by name: nobody knows their Lord), in the same order as ever.
 local function CensusLines(s, q)
 	local lines = {}
@@ -1420,6 +1652,11 @@ local function CensusLines(s, q)
 	local top = #lines
 	for _, e in ipairs(SortedGuilds(s.guilds)) do lines[#lines + 1] = CensusRow(e) end
 	if #lines == top and kings == 0 and not rebuilding then Views.GreyRows(lines, L.EMPTY) end
+	-- 1.4.0 (the user, 2026-11-30): the house guilds' members by day and the day's peak online, 30 days.
+	if #ns.Data.Days() > 0 then
+		if lines[#lines] then lines[#lines].gapAfter = true end
+		lines[#lines + 1] = Views.DailyChartLine()
+	end
 	for _, e in ipairs(s.seen or {}) do lines[#lines + 1] = SeenRow(e) end
 	if #(s.seen or {}) > 0 then
 		lines[#lines].gapAfter = true

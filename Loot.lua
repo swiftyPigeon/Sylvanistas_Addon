@@ -756,6 +756,7 @@ end
 -- A loot line of the group's in a raid: the item (rare and better) and who got it, where and from which
 -- boss, kept for the officers to write its note with two clicks. Nothing else is done with it.
 function Loot.OnLootMessage(text)
+	if ns.IsSecret(text) then return end -- (1.4.0, bug 4)
 	if type(text) ~= "string" or not (IsInGroup and IsInGroup()) or not Loot.IsOfficer() or not InRaidInstance() then return end
 	local link = text:match("|c%x+|Hitem:[^|]+|h%[[^%]]*%]|h|r") or text:match("|Hitem:[^|]+|h%[[^%]]*%]|h")
 	local id = link and tonumber(link:match("|Hitem:(%d+)"))

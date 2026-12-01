@@ -108,6 +108,7 @@ local pending        -- another layer seen meanwhile: { zoneUID, guids = { [guid
 local function Observe(unit)
 	if IsInInstance() then return end
 	local guid = UnitGUID(unit)
+	if ns.IsSecret(guid) then return end -- (1.4.0, bug 4)
 	local zoneUID = ZoneUIDFromGUID(guid)
 	local mapID = CurrentMap()
 	if not zoneUID or not mapID then return end

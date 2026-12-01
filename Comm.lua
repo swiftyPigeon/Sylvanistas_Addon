@@ -233,7 +233,7 @@ end
 --   Workshop HA HI HK HQ HR HS HT V1 V2 V3 V4 V5 V6 | Link DA DB DC DE DK DR DV DW
 --   Other 1.1 work: Recruit J1 J3 | Alts AL | Filter BW | (Dues FA FB FC FD FQ FS FU: gone in 1.3.0, never reused)
 --   1.3.0: Fellows NQ NB | Decree RV (the Revenant Call's end)
---   Board G0 G1 GQ | Keys K3 K4 K5 | Channels N1 | Moderation O1 | Treasury TA TD TW
+--   Board G0 G1 GQ | Keys K3 K4 K5 K6 (1.4.0) | GroupFinder I0 I1 I2 I3 I4 (1.4.0) | Channels N1 | Moderation O1 | Treasury TA TD TW
 --   Bank TL TN TO TS | Week Y2. Reserved: J2 (#20's route answer), E0 E1 E2 (1.2's army events),
 --   FK (a 1.1 build's copy of the dues' amount from the Treasurer's client, read by nobody now).
 --   1.1.2, the right-click menus: Versions V7 V8 V9 | Workshop VR (the author asks for a bug report).
@@ -252,9 +252,47 @@ function Comm.Send(dist, msg, key, urgent, logged)
 end
 -- An addon message to one player only (answers to the King, Throne tab). logged (1.1): a
 -- player's own words (a Board note), with the logged API, as Comm.Send. done: see Enqueue.
+-- 1.4.0 (bug 3): a whisper reaches our own realm and the realms connected to it, nothing else. A guild
+-- and our channel span realms a whisper can't reach on Forever (api_facts 5): a whisper there only
+-- brings back "No player named ... is currently playing". The game's list of our connected realms
+-- (C_AutoComplete.GetAutoCompleteRealms) says which; while it gives none, every whisper goes as before.
+local connected, toldUnreachable = nil, {}
+local function Squeeze(realm) return (tostring(realm or ""):gsub("[%s%-]", "")) end
+function Comm.ConnectedRealms()
+	if connected then return connected end
+	local get = type(C_AutoComplete) == "table" and C_AutoComplete.GetAutoCompleteRealms
+	if type(get) ~= "function" then return nil end
+	local ok, list = pcall(get)
+	if not ok or type(list) ~= "table" or #list == 0 then return nil end
+	local set = {}
+	for _, realm in ipairs(list) do
+		if type(realm) == "string" and not (type(issecretvalue) == "function" and issecretvalue(realm) == true) then set[Squeeze(realm)] = true end
+	end
+	if next(set) then connected = set end
+	return connected
+end
+function Comm.CanWhisper(target)
+	if type(target) ~= "string" or target == "" then return false end
+	local realm = ns.FullName(ns.Normal(target)):match("%-([^%-]+)$")
+	if not realm or realm == ns.realm or realm == ns.CurrentRealm() then return true end
+	local set = Comm.ConnectedRealms()
+	if not set then return true end -- (the game didn't say: let it try)
+	return set[Squeeze(realm)] == true or set[Squeeze(ns.realm)] == nil and set[Squeeze(ns.CurrentRealm())] == nil
+end
+
 function Comm.Whisper(target, msg, key, urgent, logged, done)
 	if type(target) ~= "string" or target == "" then return end
 	if Held(msg) then return end
+	if not Comm.CanWhisper(target) then
+		stats.unreachable = (stats.unreachable or 0) + 1
+		local realm = ns.FullName(ns.Normal(target)):match("%-([^%-]+)$") or "?"
+		if not toldUnreachable[realm] then
+			toldUnreachable[realm] = true
+			ns.Log("whispers to %s not sent: not a realm connected to ours", realm)
+		end
+		if done then ns.SafeCall("send done", done, false, "unreachable") end
+		return false
+	end
 	Enqueue("WHISPER", msg, key, target, urgent, logged, done)
 end
 function Comm.Handle(msgType, fn)

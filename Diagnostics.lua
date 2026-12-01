@@ -498,6 +498,7 @@ function ns.StatusText()
 		add("discord link: %s", ns.Link and ns.Link.StatusLine and ns.Link.StatusLine() or "not loaded")
 		-- The Board (1.1): what this client holds and sends (the ch:G1, ch:G0, ch:GQ counts above).
 		add("board: %s", ns.Board and ns.Board.StatusLine and ns.Board.StatusLine() or "not loaded")
+		add("group finder: %s", ns.GroupFinder and ns.GroupFinder.StatusLine and ns.GroupFinder.StatusLine() or "not loaded")
 		add("crafters: %s", ns.Crafters and ns.Crafters.StatusLine and ns.Crafters.StatusLine() or "not loaded")
 		-- 1.3.0: the game's windows open now (their names), to place buttons on a client's own windows.
 		do

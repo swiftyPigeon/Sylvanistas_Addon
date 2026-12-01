@@ -24,6 +24,10 @@ local L = ns.L
 --       x, y   1.3.0, a camp only, after the note: its spot on its zone's map, 0-1000 each (where
 --              the player stood, or lit the campfire); older clients read up to the note and
 --              keep the zone badge, newer ones put a campfire there on the world map and minimap
+--       effects 1.4.0, a camp only, after x, y: what its features do, the lines of the poster's own
+--              Camp Benefits tooltip in the poster's game language ("Camp Chair: Critical strike
+--              ..."), joined by ";", CAMP_EFFECTS_MAX lines and the 255-byte message at most;
+--              older clients stop reading at y
 --   G0~<id>   lowered by its poster; also sent for the old flag when a new one takes its place
 --             (1.1 review), so every Board lets the new one in at once
 --   GQ~       a client opened the Board: flag holders answer it alone, by whisper, with their
@@ -65,6 +69,11 @@ Board.CAMP_BADGE = 18        -- a camp badge on the world map
 Board.CAMP_ICON = "Interface\\Icons\\Spell_Fire_Fire"
 Board.CAMP_PIN = 16          -- a camp's campfire at its spot on the world map (1.3.0)
 Board.CAMP_PIN_MINI = 14     -- and on the minimap
+Board.CAMP_BENEFITS = 1229741 -- Forever's Camp Benefits aura: its tooltip lists each feature and what it does (1.4.0)
+Board.CAMP_EFFECTS_MAX = 4    -- lines of it a camp carries (a camp holds 3 features)
+Board.CAMP_EFFECT_LEN = 90    -- bytes of one line
+Board.CAMP_NEAR = 25          -- 0-1000 map units: we sit at our own camp when this close to its spot
+Board.CAMP_EFFECTS_GAP = 60   -- seconds between two sends of our camp for its effects changing
 Board.CAMPFIRE_SPELL = 818   -- Basic Campfire: lighting one offers to drop a camp there (1.3.0)
 
 -- Swappable in tests.
@@ -157,11 +166,35 @@ end
 Board.KINDS = { D = true, R = true, P = true, L = true, C = true }
 local function Life(flag) return flag == "C" and Board.CAMP_LIFE or Board.LIFETIME end
 
+-- One line of a camp's effects as it may travel and show: no escape code, no "~" and no ";".
+function Board.CleanEffect(s)
+	s = tostring(s or ""):gsub("[%c|~;]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+	return ns.Cut(s, Board.CAMP_EFFECT_LEN)
+end
+
+-- A camp's effects field: as many whole lines as the message has room for.
+local function EffectsField(effects, room)
+	if type(effects) ~= "table" then return "" end
+	local out = ""
+	for i = 1, math.min(#effects, Board.CAMP_EFFECTS_MAX) do
+		local line = Board.CleanEffect(effects[i])
+		if line ~= "" then
+			local more = (out == "" and "" or ";") .. line
+			if #out + #more > room then break end
+			out = out .. more
+		end
+	end
+	return out
+end
+
 function Board.Encode(e)
 	local zone = tonumber(e.zone) and tostring(math.floor(e.zone)) or ""
-	return ("G1~%s~%s~%s~%d~%s~%d~%d~%s~%s"):format(e.id, CleanGuild(e.guild), e.flag, math.floor(tonumber(e.level) or 1),
+	local msg = ("G1~%s~%s~%s~%d~%s~%d~%d~%s~%s"):format(e.id, CleanGuild(e.guild), e.flag, math.floor(tonumber(e.level) or 1),
 		tostring(e.class or ""), e.every, math.max(0, math.floor(tonumber(e.age) or 0)), zone, Board.CleanNote(e.note))
-		.. ((e.flag == "C" and tonumber(e.x) and tonumber(e.y)) and ("~%d~%d"):format(e.x, e.y) or "")
+	if e.flag ~= "C" or not (tonumber(e.x) and tonumber(e.y)) then return msg end
+	msg = msg .. ("~%d~%d"):format(e.x, e.y)
+	local effects = EffectsField(e.effects, 255 - #msg - 1)
+	return effects ~= "" and (msg .. "~" .. effects) or msg
 end
 
 -- The G1 as a table, or nil for anything malformed. Fields past the note are left for later versions.
@@ -177,14 +210,29 @@ function Board.Decode(s)
 	if zone ~= "" and not zone:find("^%d%d?%d?%d?%d?%d?$") then return nil end
 	if flag == "C" and zone == "" then return nil end -- (a camp is its zone)
 	-- 1.3.0: a camp's spot, after the note (both or neither, each 0-1000).
-	local x, y
+	local x, y, effects
 	if flag == "C" then
-		x, y = rest:match("^[^~]*~(%d%d?%d?%d?)~(%d%d?%d?%d?)")
+		local more
+		x, y, more = rest:match("^[^~]*~(%d%d?%d?%d?)~(%d%d?%d?%d?)(.*)$")
 		x, y = tonumber(x), tonumber(y)
-		if not x or not y or x > 1000 or y > 1000 then x, y = nil, nil end
+		if not x or not y or x > 1000 or y > 1000 then
+			x, y = nil, nil
+		else
+			-- 1.4.0: what the camp's features do, after y.
+			local field = more and more:match("^~([^~]*)")
+			if field and field ~= "" then
+				for line in field:gmatch("[^;]+") do
+					line = Board.CleanEffect(line)
+					if line ~= "" and (not effects or #effects < Board.CAMP_EFFECTS_MAX) then
+						effects = effects or {}
+						effects[#effects + 1] = line
+					end
+				end
+			end
+		end
 	end
 	return { id = id, guild = guild, flag = flag, level = level, class = class, every = every, age = age,
-		zone = tonumber(zone), x = x, y = y, note = Board.CleanNote(rest:match("^[^~]*")) }
+		zone = tonumber(zone), x = x, y = y, effects = effects, note = Board.CleanNote(rest:match("^[^~]*")) }
 end
 
 ---------------------------------------------------------------------------
@@ -302,7 +350,7 @@ function Board.HandlePost(dist, sender, text)
 	local raisedAt = now - e.age * 60
 	if old and old.id == e.id then
 		old.guild, old.flag, old.level, old.class, old.every, old.zone, old.note = e.guild, e.flag, e.level, e.class, e.every, e.zone, e.note
-		old.x, old.y = e.x, e.y
+		old.x, old.y, old.effects = e.x, e.y, e.effects
 		old.raisedAt, old.heardAt = math.min(old.raisedAt, raisedAt), now
 		return Changed()
 	end
@@ -372,7 +420,7 @@ end
 local function Message(p, now)
 	if p.flag ~= "C" then p.zone = SharedZone() end
 	return Board.Encode({ id = p.id, guild = ns.GuildInfo("player"), flag = p.flag, level = MyLevel(), class = MyClass(),
-		every = p.every, age = math.floor((now - p.raisedAt) / 60), zone = p.zone, x = p.x, y = p.y, note = p.note })
+		every = p.every, age = math.floor((now - p.raisedAt) / 60), zone = p.zone, x = p.x, y = p.y, effects = p.effects, note = p.note })
 end
 
 -- Our posts are kept for a /reload (per character, SavedVariables): still up on everyone's
@@ -383,7 +431,7 @@ local function Save()
 	local all = type(ns.rdb.board) == "table" and ns.rdb.board or {}
 	local copy = {}
 	for slot, p in pairs(own) do
-		copy[slot] = { id = p.id, flag = p.flag, note = p.note, zone = p.zone, x = p.x, y = p.y, raisedAt = p.raisedAt, sentAt = p.sentAt, every = p.every }
+		copy[slot] = { id = p.id, flag = p.flag, note = p.note, zone = p.zone, x = p.x, y = p.y, effects = p.effects, raisedAt = p.raisedAt, sentAt = p.sentAt, every = p.every }
 	end
 	all[ns.me or "?"] = next(copy) and copy or nil
 	ns.rdb.board = next(all) and all or nil
@@ -400,12 +448,23 @@ function Board.Restore(now)
 		if fine and not own[slot] and now - p.raisedAt < Life(p.flag) and now < p.sentAt + (2 * p.every + 1) * 60 then
 			local x, y = tonumber(p.x), tonumber(p.y)
 			if not (x and y and x >= 0 and x <= 1000 and y >= 0 and y <= 1000) then x, y = nil, nil end
+			local effects
+			if type(p.effects) == "table" then
+				for i = 1, math.min(#p.effects, Board.CAMP_EFFECTS_MAX) do
+					local line = Board.CleanEffect(p.effects[i])
+					if line ~= "" then effects = effects or {}; effects[#effects + 1] = line end
+				end
+			end
 			own[slot] = { id = p.id, flag = p.flag, note = Board.CleanNote(p.note), zone = tonumber(p.zone), x = x, y = y,
-				raisedAt = p.raisedAt, sentAt = p.sentAt, every = p.every }
+				effects = effects, raisedAt = p.raisedAt, sentAt = p.sentAt, every = p.every }
+			-- (When it went up, on GetTime's clock: its effects come from a Camp Benefits given since.)
+			if type(GetTime) == "function" then own[slot].clock = GetTime() - (now - p.raisedAt) end
 			usedIds[p.id] = now
 		end
 	end
 	Save()
+	-- (Our camp's pin back on the map at once after a /reload, not at the next Tick: 2026-11-30.)
+	if next(own) then Changed() end
 end
 
 -- The send queue's key of a post: one per post, so its refresh waiting to go gives way to its
@@ -544,10 +603,154 @@ function Board.DropCamp(note)
 	lastCamp = now
 	local x, y = Board.SpotIn(zone)
 	own.camp = { id = NewId(now), flag = "C", note = Board.CleanNote(note), zone = zone, x = x, y = y, raisedAt = now }
+	-- (Its effects come once we sit at it: Board.TakeEffects, from the Tick.)
+	own.camp.clock = GetTime()
 	Send(own.camp, now)
 	ns.Print(L.BOARD_CAMP_DROPPED:format(ns.Zones.NameForKey("m" .. zone)))
 	Changed()
 	return true
+end
+
+-- 1.4.0: what our camp does, from our own Camp Benefits tooltip (Forever's one aura for every
+-- feature: "Mana Well: Restores 20 Mana every 5 seconds." and so on, in the game's language, a
+-- line each). Nothing is learned or listed here: whatever the tooltip says goes. nil without the
+-- aura, or when the game keeps its text from add-ons (a secret value).
+local function Plain(v)
+	return type(v) == "string" and not (type(issecretvalue) == "function" and issecretvalue(v) == true) and v or nil
+end
+
+local function BenefitsAura()
+	if not (C_UnitAuras and type(C_UnitAuras.GetPlayerAuraBySpellID) == "function") then return nil end
+	local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, Board.CAMP_BENEFITS)
+	if not ok or type(aura) ~= "table" then return nil end
+	return aura
+end
+
+-- The tooltip's text lines (its title left out), by C_TooltipInfo or, on a client without it,
+-- a hidden tooltip of our own.
+local scanTip
+local function TooltipTexts(aura)
+	local texts = {}
+	local id = aura.auraInstanceID
+	if C_TooltipInfo and type(C_TooltipInfo.GetUnitBuffByAuraInstanceID) == "function" and id ~= nil
+		and not (type(issecretvalue) == "function" and issecretvalue(id) == true) then
+		local ok, data = pcall(C_TooltipInfo.GetUnitBuffByAuraInstanceID, "player", id, "HELPFUL")
+		if ok and type(data) == "table" and type(data.lines) == "table" then
+			for i = 2, #data.lines do
+				local line = data.lines[i]
+				local text = type(line) == "table" and Plain(line.leftText)
+				if text then texts[#texts + 1] = text end
+			end
+		end
+	end
+	if #texts > 0 or not (C_UnitAuras and type(C_UnitAuras.GetAuraDataByIndex) == "function") then return texts end
+	-- (The hidden tooltip: the aura's index among our buffs.)
+	for i = 1, 40 do
+		local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+		if not ok or type(a) ~= "table" then break end
+		if a.spellId == Board.CAMP_BENEFITS then
+			if not scanTip then
+				scanTip = CreateFrame("GameTooltip", "SylvanistasCampTip", UIParent, "GameTooltipTemplate")
+			end
+			scanTip:SetOwner(UIParent, "ANCHOR_NONE")
+			scanTip:SetUnitBuff("player", i)
+			for n = 2, scanTip:NumLines() do
+				local fs = _G["SylvanistasCampTipTextLeft" .. n]
+				local text = fs and Plain(fs:GetText())
+				if text then texts[#texts + 1] = text end
+			end
+			scanTip:Hide()
+			break
+		end
+	end
+	return texts
+end
+
+-- The tooltip's texts as a camp's effects: each line that names a feature ("<feature>: <what it
+-- does>"; the time left has no colon). A tooltip without one gives its first line.
+function Board.EffectsFrom(texts)
+	local lines, first = {}, nil
+	for _, text in ipairs(texts or {}) do
+		for line in tostring(text):gmatch("[^\r\n]+") do
+			line = Board.CleanEffect(line)
+			if line ~= "" then
+				first = first or line
+				-- (Forever's time left reads "60 4minute:minutes remaining" (2026-11-30): a feature's
+				-- name, before the colon, has no digit.)
+				local name = line:match("^(.-)%s*:%s*%S")
+				if name and name ~= "" and not name:find("%d") and #lines < Board.CAMP_EFFECTS_MAX then lines[#lines + 1] = line end
+			end
+		end
+	end
+	if #lines == 0 and first and not first:find("^%d") then lines[1] = first end
+	return #lines > 0 and lines or nil
+end
+
+-- `since` (GetTime): only a Camp Benefits given at or after it (the one we had from an earlier camp
+-- stays an hour or two: 2026-11-30, a new camp showed the last camp's Sharpening Wheel).
+local function Num(v)
+	return type(v) == "number" and not (type(issecretvalue) == "function" and issecretvalue(v) == true) and v or nil
+end
+function Board.AuraGiven(aura)
+	local ends, lasts = Num(aura.expirationTime), Num(aura.duration)
+	if not ends or not lasts or lasts <= 0 or ends <= 0 then return nil end
+	return ends - lasts
+end
+
+function Board.CampEffects(since)
+	local aura = BenefitsAura()
+	if not aura then return nil end
+	if since then
+		local given = Board.AuraGiven(aura)
+		if not given or given < since - 2 then return nil end
+	end
+	return Board.EffectsFrom(TooltipTexts(aura))
+end
+
+-- Our camp's effects, taken while we sit at it (its zone, within CAMP_NEAR of its spot: Camp Benefits
+-- stays on us for an hour or two after we leave, and could be someone else's camp). Kept once taken;
+-- camp.effectsNew when they changed.
+local effectsWhy = "no camp" -- (/syl bug: why our camp's effects were or weren't read, at the last try)
+function Board.TakeEffects(camp)
+	if not (camp and camp.zone and camp.x and camp.y) then effectsWhy = "camp without a spot" return end
+	local x, y = Board.SpotIn(camp.zone)
+	if not x then effectsWhy = "not in the camp's zone" return end
+	if math.abs(x - camp.x) > Board.CAMP_NEAR or math.abs(y - camp.y) > Board.CAMP_NEAR then
+		effectsWhy = ("too far from the fire (%d,%d away)"):format(math.abs(x - camp.x), math.abs(y - camp.y))
+		return
+	end
+	local aura = BenefitsAura()
+	if not aura then effectsWhy = "no Camp Benefits on you" return end
+	local given = Board.AuraGiven(aura)
+	if not given then effectsWhy = "Camp Benefits' timing hidden or endless" return end
+	if given < (camp.clock or math.huge) - 2 then
+		effectsWhy = ("Camp Benefits from before this camp (given %d s before it)"):format(math.floor((camp.clock or 0) - given))
+		return
+	end
+	local texts = TooltipTexts(aura)
+	local effects = Board.EffectsFrom(texts)
+	if not effects then effectsWhy = ("Camp Benefits' tooltip: %d line(s), none read"):format(#texts) return end
+	effectsWhy = ("read %d line(s) %s"):format(#effects, ns.Ago(ns.Now()))
+	if table.concat(effects, ";") ~= table.concat(camp.effects or {}, ";") then
+		camp.effects = effects
+		camp.effectsNew = true
+		ns.Log("camp effects: %d line(s)", #effects)
+	end
+end
+
+-- A camp's effects for the eye: the feature names ("Mana Well, Camp Chair") and the whole lines
+-- under a heading, in a tooltip.
+function Board.EffectNames(effects)
+	if type(effects) ~= "table" or #effects == 0 then return "" end
+	local names = {}
+	for _, line in ipairs(effects) do names[#names + 1] = line:match("^(.-)%s*:") or line end
+	return table.concat(names, ", ")
+end
+
+function Board.EffectsTip(tt, effects)
+	if type(effects) ~= "table" or #effects == 0 then return end
+	tt:AddLine(L.BOARD_CAMP_EFFECTS, 1, 0.82, 0)
+	for _, line in ipairs(effects) do tt:AddLine(line, 0.6, 1, 0.6, true) end
 end
 
 function Board.LowerCamp(quiet)
@@ -658,8 +861,15 @@ function Board.Tick(now)
 		elseif not (ns.Layers and ns.Layers.Sharing and ns.Layers.Sharing()) then
 			Board.LowerCamp(true)
 			ns.Print(L.BOARD_CAMP_PRIVATE)
-		elseif now - (camp.sentAt or -math.huge) >= camp.every * 60 then
-			Send(camp, now)
+		else
+			ns.SafeCall("board camp effects", Board.TakeEffects, camp)
+			if camp.effectsNew then Changed() end
+			-- (What our camp does changed: sent now, not at its next refresh.)
+			if now - (camp.sentAt or -math.huge) >= camp.every * 60
+				or (camp.effectsNew and now - (camp.sentAt or -math.huge) >= Board.CAMP_EFFECTS_GAP) then
+				camp.effectsNew = nil
+				Send(camp, now)
+			end
 		end
 	end
 	ns.SafeCall("board camps", Board.RefreshCamps)
@@ -706,7 +916,8 @@ function Board.Card(e)
 	local camp = e.flag == "C"
 	return {
 		text = Gold("[" .. Label(e.flag) .. "]") .. " " .. (camp and (Board.ZoneText(e.zone) .. ": ") or "") .. Colored(who, e.class) .. " "
-			.. Green("<" .. ns.Codec.Plain(e.guild) .. ">") .. (note ~= "" and ("  " .. '"' .. note .. '"') or ""),
+			.. Green("<" .. ns.Codec.Plain(e.guild) .. ">") .. (note ~= "" and ("  " .. '"' .. note .. '"') or "")
+			.. (camp and e.effects and ("  " .. Grey(Board.EffectNames(e.effects))) or ""),
 		right = camp and Grey(L.BOARD_CAMP_LEFT:format(math.max(1, math.ceil((e.raisedAt + Board.CAMP_LIFE - ns.Now()) / 60))))
 			or (Board.ZoneText(e.zone) .. "  " .. Grey(ns.Ago(e.raisedAt))),
 		onClick = function() Board.Whisper(e.sender) end,
@@ -715,6 +926,7 @@ function Board.Card(e)
 			tt:AddLine(("<%s>  %s"):format(ns.Codec.Plain(e.guild), L.LEVEL_N:format(e.level))
 				.. (classFile and LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[classFile] and ("  " .. LOCALIZED_CLASS_NAMES_MALE[classFile]) or ""), 1, 1, 1)
 			if note ~= "" then tt:AddLine('"' .. note .. '"', 1, 1, 1, true) end
+			if camp then Board.EffectsTip(tt, e.effects) end
 			tt:AddLine(e.zone and L.BOARD_ZONE_IS:format(Board.ZoneText(e.zone)) or L.BOARD_ZONE_HIDDEN_TIP, 0.8, 0.8, 0.8, true)
 			tt:AddLine(L.BOARD_CARD_TIP:format(who), 0.6, 0.6, 0.6, true)
 		end,
@@ -934,7 +1146,11 @@ function Board.CampLines(lines, q)
 			lines[#lines + 1] = { indent = 1, text = Green(L.BOARD_CAMP_MINE:format(Board.ZoneText(camp.zone))) .. note,
 				right = Grey(L.BOARD_CAMP_LEFT:format(math.max(1, math.ceil((camp.raisedAt + Board.CAMP_LIFE - ns.Now()) / 60)))),
 				onClick = function() Board.LowerCamp() end,
-				tooltip = function(tt) tt:AddLine(L.BOARD_CAMP_MINE:format(Board.ZoneText(camp.zone)), 1, 0.82, 0); tt:AddLine(L.BOARD_CAMP_MINE_TIP, 1, 1, 1, true) end }
+				tooltip = function(tt)
+					tt:AddLine(L.BOARD_CAMP_MINE:format(Board.ZoneText(camp.zone)), 1, 0.82, 0)
+					if camp.effects then Board.EffectsTip(tt, camp.effects) else tt:AddLine(L.BOARD_CAMP_EFFECTS_NONE, 0.6, 0.6, 0.6, true) end
+					tt:AddLine(L.BOARD_CAMP_MINE_TIP, 1, 1, 1, true)
+				end }
 		elseif zone then
 			-- (1.3.0: the "Drop a camp" button below, or a campfire lit, opens the camp's dialog.)
 			GreyRows(lines, L.BOARD_CAMP_NONE_YET, 1)
@@ -1017,6 +1233,7 @@ local function CampTip(self)
 		if e.zone == mapID then
 			local note = Board.NoteShown(e)
 			GameTooltip:AddLine(("%s <%s>%s"):format(ns.DisplayName(e.sender) or "?", ns.Codec.Plain(e.guild), note ~= "" and ('  "' .. note .. '"') or ""), 1, 1, 1, true)
+			if e.effects then GameTooltip:AddLine("  " .. Board.EffectNames(e.effects), 0.6, 1, 0.6, true) end
 		end
 	end
 	GameTooltip:AddLine(L.BOARD_CAMP_MAP_TIP, 0.6, 0.6, 0.6, true)
@@ -1044,6 +1261,7 @@ local function PinTip(self)
 	local who = e.mine and (ns.DisplayName(ns.me) or "?") or (ns.DisplayName(e.sender) or "?")
 	local note = e.mine and (e.note or "") or Board.NoteShown(e)
 	GameTooltip:AddLine(("%s <%s>%s"):format(who, ns.Codec.Plain(e.guild or ns.GuildInfo("player") or "?"), note ~= "" and ('  "' .. note .. '"') or ""), 1, 1, 1, true)
+	Board.EffectsTip(GameTooltip, e.effects)
 	local left = math.max(1, math.ceil((e.raisedAt + Board.CAMP_LIFE - ns.Now()) / 60))
 	GameTooltip:AddLine(L.BOARD_CAMP_LEFT:format(left), 0.6, 0.6, 0.6)
 	GameTooltip:AddLine(e.mine and L.BOARD_CAMP_PIN_MINE_TIP or L.BOARD_CAMP_MAP_TIP, 0.6, 0.6, 0.6, true)
@@ -1073,7 +1291,7 @@ local function RefreshPins(Pins, world)
 		end
 		local c = own.camp
 		if c and c.zone and c.x and c.y then
-			want["|mine"] = { mine = true, zone = c.zone, x = c.x, y = c.y, note = c.note, raisedAt = c.raisedAt }
+			want["|mine"] = { mine = true, zone = c.zone, x = c.x, y = c.y, note = c.note, effects = c.effects, raisedAt = c.raisedAt }
 		end
 	end
 	for key, p in pairs(campPins) do
@@ -1225,8 +1443,9 @@ end
 function Board.StatusLine()
 	local mine, camp = own.flag, own.camp
 	local mineText = mine and ("%s %s, every %d min"):format(mine.flag, ns.Ago(mine.raisedAt), mine.every or 0) or "none"
-	return ("flags %d  |  camps %d  |  mine: %s  |  my camp: %s  |  asked: %s  |  answers sent %d  |  camps on map: %s  |  your casts: %s"):format(
+	return ("flags %d  |  camps %d  |  mine: %s  |  my camp: %s  |  camp effects: %s  |  asked: %s  |  answers sent %d  |  camps on map: %s  |  your casts: %s"):format(
 		(Board.Count("flag")), (Board.Count("camp")), mineText, camp and ("m" .. tostring(camp.zone) .. " " .. ns.Ago(camp.raisedAt)) or "none",
+		camp and (camp.effects and (#camp.effects .. " held, ") or "none held, ") .. effectsWhy or "-",
 		askAt and ns.Ago(askAt) or (askSent and "gave up" or "not yet"), answersGiven, tostring(ns.db.showCamps ~= false), CastsText())
 end
 
@@ -1303,6 +1522,16 @@ function Board.CampfireSoon()
 			Board.CampfireLit()
 		end)
 	end)
+end
+
+-- Making a campfire kit is no fire (the user, 2026-11-30): Forever's Cooking recipe "Basic Campfire"
+-- (spell 1229737) has the fire's own name, so crafting the kit asked to share a camp, and placing it
+-- asked again. A cast that is one of our recipes, or made with a profession window open, is crafting.
+function Board.Crafting(spellID)
+	local C = ns.Crafters
+	if not C then return false end
+	if type(C.KnowsRecipe) == "function" and C.KnowsRecipe(spellID) then return true end
+	return type(C.WindowShown) == "function" and C.WindowShown() == true
 end
 
 function Board.CampfireLit()
@@ -1382,6 +1611,7 @@ ns.On("LOGIN", function()
 				(ns.Crafters and ns.Crafters.WindowShown and ns.Crafters.WindowShown()) and ", profession window open" or "")
 		end
 		if spellID ~= Board.CAMPFIRE_SPELL and not (fireName and castName == fireName) then return end
+		if Board.Crafting(spellID) then return end
 		Board.CampfireSoon()
 	end)
 	Board.Restore()

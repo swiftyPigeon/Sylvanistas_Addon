@@ -25,6 +25,10 @@ local L = ns.L
 --                      under the guild it whispered him for (its own record), never the one named.
 --   K5~<epoch held>    over GUILD, after login: a guildmate asks whether a newer key exists;
 --                      an officer holding one answers with K3.
+--   K6~<guild>         1.4.0, by whisper: an officer of a Sylvanistas guild without the key asks a key
+--                      giver (Keys.IsKeyGiver: either guild master, or any Gloomvein) for it. The giver's
+--                      popup checks the asker with /who (their click) in exactly that guild, then
+--                      whispers the K3 a rotation sends; the asker's officers hand it to their guild.
 -- The epoch is the server's second the key was made (or an officer typed one, 1.1): every 1.1
 -- client keeps the newest, and remembers the keys a newer one replaced (their hashes): a key
 -- without an epoch (K1 alone, from an officer before 1.1) is taken as ever, unless it is one of
@@ -212,7 +216,7 @@ function Keys.HandleKey(dist, sender, text)
 	if dist == "WHISPER" then
 		-- The King by his pinned name, or his Steward by the signed list: the server stamps the
 		-- sender, nobody else carries it.
-		if not (ns.IsKingCharacter(sender) or (ns.KingCharacter() ~= nil and ns.King.IsStewardName(sender))) then
+		if not (Keys.IsKeyGiver(sender) or (ns.KingCharacter() ~= nil and ns.King.IsStewardName(sender))) then
 			stats.refused = stats.refused + 1
 			return ns.Log("realm key by whisper from %s ignored: not the King nor their Steward", sender)
 		end
@@ -276,9 +280,191 @@ function Keys.HandleAsk(dist, sender, text)
 	end)
 end
 
+---------------------------------------------------------------------------
+-- 1.4.0: the key for a guild that missed it (K6). Asked by its officers, given by a key giver.
+---------------------------------------------------------------------------
+
+Keys.ASK_GAP = 60         -- one ask a minute from an asker; a giver hears the same name once a minute
+Keys.ASKS_WAITING = 10    -- asks a giver's client keeps waiting for their click
+Keys.SEEN_FRESH = 15 * 60 -- a /who of the asker this recent counts without a new one
+Keys.WHO_WAIT = 8         -- seconds a /who of the asker gets to answer
+
+-- Who hands the key to a guild that asks (the user, 2026-11-30): either guild master (the pinned one,
+-- or the alt branch's) or any Gloomvein (the keeper's second name, on their realm group). The server
+-- stamps a whisper's sender: nobody else can pass for them.
+function Keys.IsKeyGiver(name)
+	if type(name) ~= "string" or name == "" then return false end
+	name = ns.FullName(name)
+	if ns.IsKingCharacter(name) or ns.IsKingAltCharacter(name) then return true end
+	local W = ns.Workshop
+	return W ~= nil and type(W.IsAuthorName) == "function" and W.IsAuthorName(name) == true
+end
+
+-- The asker: an officer (rank 0-1) of a Sylvanistas guild whose client holds no key.
+function Keys.CanAskKey()
+	return ns.IsMember() and ns.Roster.IsOfficer() and not (ns.rdb and ValidKey(ns.rdb.realmKey)) or false
+end
+
+local lastKeyAsk = -math.huge
+function Keys.AskPrompt(name)
+	if ns.rdb and ValidKey(ns.rdb.realmKey) then return ns.Print(L.KEY_ASK_HAVE) end
+	if not Keys.CanAskKey() then return ns.Print(L.KEY_ASK_ONLY_OFFICER) end
+	if type(name) == "string" and name:find("%S") then return Keys.AskKey(name) end
+	ns.ShowDialog("SYLVANISTAS_KEY_ASK", nil, nil, { name = ns.KingCharacter() or "" })
+end
+
+function Keys.AskKey(name)
+	if ns.rdb and ValidKey(ns.rdb.realmKey) then return ns.Print(L.KEY_ASK_HAVE) end
+	if not Keys.CanAskKey() then return ns.Print(L.KEY_ASK_ONLY_OFFICER) end
+	name = ns.Normal(tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+	if name == "" then return end
+	if not Keys.IsKeyGiver(name) then return ns.Print(L.KEY_ASK_NOT_GIVER:format(name)) end
+	local now = ns.Now()
+	if now - lastKeyAsk < Keys.ASK_GAP then
+		return ns.Print(L.KEY_ASK_WAIT:format(math.ceil(Keys.ASK_GAP - (now - lastKeyAsk))))
+	end
+	local guild = tostring(ns.GuildInfo("player") or ""):gsub("[~|%c]", "")
+	if guild == "" then return end
+	lastKeyAsk = now
+	ns.Comm.Whisper(ns.FullName(name), "K6~" .. guild, "key6")
+	ns.Log("key ask: asked %s for the key for %s", name, guild)
+	ns.Print(L.KEY_ASK_SENT:format(ns.DisplayName and ns.DisplayName(ns.FullName(name)) or name))
+	return true
+end
+
+-- The giver's side: asks waiting for a click, one popup at a time.
+local waiting, heardAsk, checking, showing = {}, {}, {}, false
+local ShowNext
+
+function Keys.HandleKeyAsk(dist, sender, text)
+	if dist ~= "WHISPER" or not Keys.IsKeyGiver(ns.me) then return end
+	local guild = tostring(text):match("^K6~([^~]+)$")
+	if not guild or #guild > 72 then return end
+	sender = ns.FullName(sender)
+	if not ns.IsFederation(guild) then return ns.Log("key ask from %s for %s ignored: not a Sylvanistas guild", sender, guild) end
+	if not Keys.HandOutMessage() then return ns.Log("key ask from %s ignored: we hold no dated key", sender) end
+	local now = ns.Now()
+	if now - (heardAsk[sender] or -math.huge) < Keys.ASK_GAP then return end
+	heardAsk[sender] = now
+	for _, item in ipairs(waiting) do if item.name == sender then item.guild = guild return end end
+	if #waiting >= Keys.ASKS_WAITING then return ns.Log("key ask from %s dropped: %d waiting", sender, #waiting) end
+	waiting[#waiting + 1] = { name = sender, guild = guild }
+	ns.Log("key ask: %s asks for the key for %s", sender, guild)
+	ShowNext()
+end
+
+ShowNext = function()
+	if showing or #waiting == 0 then return end
+	local item = table.remove(waiting, 1)
+	showing = true
+	ns.ShowDialog("SYLVANISTAS_KEY_ASKED", ns.DisplayName and ns.DisplayName(item.name) or item.name, item.guild, item)
+end
+local function Closed()
+	showing = false
+	ns.After(1, "key asks", ShowNext)
+end
+
+-- What /who saw of the asker decides: exactly the guild asked for, and a Sylvanistas one.
+local function Decide(item, seenGuild)
+	local who = ns.DisplayName and ns.DisplayName(item.name) or item.name
+	seenGuild = type(seenGuild) == "string" and seenGuild or ""
+	if seenGuild:lower() ~= item.guild:lower() then
+		return ns.Print(L.KEY_GIVE_WRONG:format(who, seenGuild ~= "" and seenGuild or "-", item.guild))
+	end
+	if not ns.IsFederation(item.guild) then return ns.Print(L.KEY_GIVE_NOT_FED:format(item.guild)) end
+	local msg = Keys.HandOutMessage()
+	if not msg then return ns.Print(L.KEY_GIVE_NONE) end
+	ns.Comm.Whisper(item.name, msg, "key6give" .. item.name)
+	stats.whispered = stats.whispered + 1
+	ns.Log("key ask: the key whispered to %s for %s (their /who checked)", item.name, item.guild)
+	ns.Print(L.KEY_GIVE_SENT:format(who, item.guild))
+end
+
+-- The giver's click: a /who of the asker (the click is the hardware event it needs), or one this recent.
+function Keys.CheckAsk(item)
+	if type(item) ~= "table" or type(item.name) ~= "string" then return end
+	if not Keys.HandOutMessage() then return ns.Print(L.KEY_GIVE_NONE) end
+	local W = ns.Who
+	local seen, age
+	if W and W.SeenGuild then seen, age = W.SeenGuild(item.name) end
+	if seen and age and age <= Keys.SEEN_FRESH and seen:lower() == item.guild:lower() then return Decide(item, seen) end
+	if not (W and W.Search) then return end
+	checking[item.name] = item
+	if not W.Search(true, nil, item.name) then
+		checking[item.name] = nil
+		ns.Print(L.KEY_GIVE_BUSY)
+		-- (Asked again in a moment, once /who is free.)
+		ns.After(6, "key asks", function() table.insert(waiting, 1, item); ShowNext() end)
+		return
+	end
+	ns.After(Keys.WHO_WAIT, "key ask who", function()
+		if checking[item.name] == item then
+			checking[item.name] = nil
+			ns.Print(L.KEY_GIVE_UNSEEN:format(ns.DisplayName and ns.DisplayName(item.name) or item.name))
+		end
+	end)
+end
+if ns.Who and ns.Who.OnSaw then
+	ns.Who.OnSaw(function(name, guild)
+		local item = checking[name]
+		if item then
+			checking[name] = nil
+			Decide(item, guild)
+		end
+	end)
+end
+function Keys.WaitingAsks() return #waiting + (showing and 1 or 0) end
+
+StaticPopupDialogs["SYLVANISTAS_KEY_ASK"] = {
+	text = L.KEY_ASK_PROMPT,
+	button1 = L.KEY_ASK_BTN,
+	button2 = CANCEL or "Cancel",
+	hasEditBox = true,
+	editBoxWidth = 220,
+	maxLetters = 48,
+	OnShow = function(self, data)
+		local eb = self.editBox or self.EditBox
+		data = data or self.data
+		if eb then eb:SetText(type(data) == "table" and data.name or "") eb:SetFocus() eb:HighlightText() end
+	end,
+	OnAccept = function(self)
+		local eb = self.editBox or self.EditBox
+		ns.SafeCall("key ask", Keys.AskKey, eb and eb:GetText())
+	end,
+	EditBoxOnEnterPressed = function(self)
+		local parent = self:GetParent()
+		ns.SafeCall("key ask", Keys.AskKey, self:GetText())
+		parent:Hide()
+	end,
+	EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+	preferredIndex = 3,
+}
+
+StaticPopupDialogs["SYLVANISTAS_KEY_ASKED"] = {
+	text = L.KEY_ASKED,
+	button1 = L.KEY_ASKED_BTN,
+	button2 = L.KEY_ASKED_IGNORE,
+	OnAccept = function(self, data)
+		ns.SafeCall("key ask check", Keys.CheckAsk, data or self.data)
+		Closed()
+	end,
+	OnCancel = function(_, _, reason)
+		if reason == "override" then return end -- (another took its place: Dialog.Show)
+		Closed()
+	end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+	preferredIndex = 3,
+}
+
 ns.Comm.Handle("K3", function(...) Keys.HandleKey(...) end)
 ns.Comm.Handle("K4", function(...) Keys.HandleAck(...) end)
 ns.Comm.Handle("K5", function(...) Keys.HandleAsk(...) end)
+ns.Comm.Handle("K6", function(...) Keys.HandleKeyAsk(...) end)
 
 -- After login: is there a newer key than ours in the guild?
 function Keys.Ask()
@@ -808,4 +994,9 @@ function Keys.Reset()
 	wipe(asked)
 	wipe(askedGuild)
 	askedFor = nil
+	lastKeyAsk = -math.huge
+	wipe(waiting)
+	wipe(heardAsk)
+	wipe(checking)
+	showing = false
 end

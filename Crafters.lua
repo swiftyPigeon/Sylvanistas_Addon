@@ -145,6 +145,18 @@ function Crafters.Private() return Prefs().private == true end
 function Crafters.IsListed(key) return not Crafters.Private() and Crafters.Choices()[key] ~= false end
 -- What we read of each profession: { key, name, rank, max, recipes = { { r, i, n } }, t }.
 function Crafters.Mine() return Saved("crafterData") end
+-- One of our recipes, by its spell id (as we read it from the profession window), or nil.
+function Crafters.KnowsRecipe(spellID)
+	if type(spellID) ~= "number" then return false end
+	for _, prof in pairs(Crafters.Mine()) do
+		if type(prof) == "table" and type(prof.recipes) == "table" then
+			for _, r in ipairs(prof.recipes) do
+				if type(r) == "table" and r.r == spellID then return true end
+			end
+		end
+	end
+	return false
+end
 
 local function Id(link, kind) return type(link) == "string" and tonumber(link:match(kind .. ":(%d+)")) or nil end
 

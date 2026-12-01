@@ -586,6 +586,7 @@ local function Pattern(fmt)
 end
 local NO_PATTERNS -- { pattern, text } for the game's answers to an invite
 function Party.SystemMessage(text)
+	if ns.IsSecret(text) then return end -- (1.4.0, bug 4)
 	if type(text) ~= "string" or not next(watch) then return end
 	NO_PATTERNS = NO_PATTERNS or {
 		{ Pattern(ERR_DECLINE_GROUP_S or "%s declines your group invitation."), L.PARTY_DECLINED },

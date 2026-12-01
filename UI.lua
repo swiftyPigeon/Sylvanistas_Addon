@@ -23,6 +23,7 @@ ns.UI = UI
 local DEFAULT_W, DEFAULT_H = 338, 424
 UI.WIDTH_SCALE = 1.55 -- 1.3.0: the window this much wider than the Social window, so names and columns fit (1.3.2: 1.35 -> 1.55)
 local DETAIL_H = 78
+UI.DETAIL_ART_ALPHA = 0.3 -- (how faded the banner picture is behind the detail box, 1.4.0)
 local HD_TABS_W, PANEL_GAP = 32, 32 -- RightSideTab.xml (32 wide); UIPanelLayoutFrame.lua PANEl_SPACING_X
 local HD_TABS_REACH = 40            -- a side tab and its art, past the window's right edge
 local SIDE_TOP, SIDE_GAP = 36, 20   -- CommunitiesFrame.xml: the first side tab 36 down, then 20 apart
@@ -978,9 +979,14 @@ local function CreateMain(style)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
 		GameTooltip:AddLine(title or "?", 1, 0.82, 0)
 		if tip then GameTooltip:AddLine(tip, 1, 1, 1, true) end
+		-- 1.4.0: an officer of a guild without the key asks for it with a click (Keys.AskPrompt).
+		if state == "locked" and ns.Keys.CanAskKey and ns.Keys.CanAskKey() then GameTooltip:AddLine(L.KEY_ASK_CLICK, 0.6, 1, 0.6, true) end
 		GameTooltip:Show()
 	end)
 	key:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	key:SetScript("OnMouseUp", function(self)
+		if self.state == "locked" and ns.Keys.CanAskKey and ns.Keys.CanAskKey() then ns.SafeCall("key ask", ns.Keys.AskPrompt) end
+	end)
 	f.netKey = key
 
 	-- Column titles
@@ -1057,6 +1063,18 @@ local function CreateMain(style)
 	detail:SetPoint("BOTTOMLEFT", g.detail.left, g.detail.y)
 	detail:SetPoint("BOTTOMRIGHT", g.detail.right, g.detail.y)
 	detail:SetHeight(DETAIL_H)
+	-- 1.4.0 (the user, 2026-11-30): the Group Finder's banner picture behind it, faded so the text reads;
+	-- cut to the box's shape, never stretched (GroupFinder.ArtCoords).
+	detail.art = detail:CreateTexture(nil, "BACKGROUND", nil, 2)
+	detail.art:SetPoint("TOPLEFT", 3, -3)
+	detail.art:SetPoint("BOTTOMRIGHT", -3, 3)
+	detail.art:SetTexture("Interface\\AddOns\\Sylvanistas\\media\\groupfinder")
+	detail.art:SetVertexColor(0.8, 0.8, 0.8)
+	detail.art:SetAlpha(UI.DETAIL_ART_ALPHA)
+	detail:HookScript("OnSizeChanged", function(self)
+		local GF = ns.GroupFinder
+		if GF and GF.ArtCoords then self.art:SetTexCoord(GF.ArtCoords(self.art:GetWidth(), self.art:GetHeight(), 0.5)) end
+	end)
 	f.detailTitle = detail:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	f.detailTitle:SetPoint("TOPLEFT", 8, -6)
 	f.detailTitle:SetPoint("TOPRIGHT", -26, -6) -- (the page's "?" at its end)

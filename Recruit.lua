@@ -690,6 +690,7 @@ end
 -- A whisper came in. Outside Sylvanistas: a member we asked answered. In it: kept a moment for the
 -- join request (J3) that follows a recruit's whisper, shown with it.
 function Recruit.OnWhisper(text, sender)
+	if ns.IsSecret(text, sender) or type(sender) ~= "string" then return end -- (1.4.0, bug 4)
 	if ns.IsMember() then
 		local now = ns.Now()
 		local key = Key(sender)

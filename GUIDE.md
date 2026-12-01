@@ -121,6 +121,8 @@ three party buttons sit on the **Screams** tab, next to Revenant Call and Gather
   where; the **Darkcaller** opens their card. Each part lights up under the mouse and says where it goes.
 - **Column titles** sort the list; the sorted one stays lit with ▲ or ▼, and a second click reverses it.
 - A line that ends with an **i** has more to say: hover it.
+- **Search (1.4.0):** finds guilds, their leaders and officers, and **any member of your own guild, online or not** (online first). Other guilds' offline members can't be found: the game only gives add-ons your own guild's roster.
+- **The chart (1.4.0)** under the two house guilds: a **bone** dot for Sylvanistas' members and a **crimson** one for Sylvanistas Underground's each day (the left scale), and a **blue-purple** line through the day's **peak online** (the right scale, 0-60 until a peak passes it). 30 days, oldest at the left; today's peak is written by its dot, hover for the last week in numbers. Kept on **your** computer: a day you weren't online has no dot.
 
 ### Regalia (the tabard tab)
 It celebrates who wears the Sylvanistas tabard; nobody is ever listed for not wearing it.
@@ -220,8 +222,9 @@ All current Screams are on the **Screams** tab (`/syl screams`).
 ### Groups, crafting and more
 | Want to… | Do |
 |---|---|
+| Form a dungeon group (1.4.0) | the **candle** in the small chat's title bar, or **Sylvanistas Dungeons** in the game's Looking For Group window (a candle tab on its right edge when the window has no room for the banner). Tick **your roles**, click a dungeon for your level, **Search**: Sylvanistas players whose level fits get a **role check** (the game's role icons, tick and **Join**). Answers fill your list as they come; the add-on picks a warlock of level 20+ first for dungeons of level 20 and up (summons), then a tank, a healer and damage. **Form group** sends the game's invites and tells the others the group is full. `/syl dungeon`; `/syl dungeon ask off` (or untick **Ask me when others search**) to never get role checks; `/syl dungeon test` shows you the role check without sending anything |
 | Find a group | **Shadows** → **Board** → **Raise a flag**: pick a dungeon, a raid or a layer (PvP on PvP realms), add a note. **Lower my flag** takes it down. Or `/syl lfg dungeon` / `/syl lfg off` |
-| Share a camp | light a campfire and click **Share camp**, or **Board** → **Drop a camp**. A campfire shows where you stand on every guildmate's world map and minimap. **Take down my camp** removes it; `/syl camps ask off` stops the question |
+| Share a camp | place a campfire and click **Share camp** (crafting the kit doesn't ask), or **Board** → **Drop a camp**. A campfire shows where you stand on every guildmate's world map and minimap. **1.4.0:** sit at your camp a minute and what its features do (your **Camp Benefits**) shows on its card and pin for everyone. **Take down my camp** removes it; `/syl camps ask off` stops the question |
 | See the guild's week | `/syl week` (events, and signups for them); **The week** on the Board has the numbers |
 | Your week at a glance | `/syl brief`: **Guild Life** first, then **Your week, in five lines** (next event, what's open, guildmates online, a sister guild on your layer, whether you're up to date). Share it from the top line: **Share to Sylvanistas** or **Guild Chat** |
 | Who's at level 60 | **Shadows**: **Max level** (click it to open the names); the **Level race** under it ranks those still climbing |
@@ -283,6 +286,8 @@ Until it's sealed, anyone who joins the hidden channel by name can read the cens
 **If the key leaks:** the Guild Master presses **Rotate the Forsaken's key** on the **Sanctum**: a new key nobody sees, for every Sylvanistas guild they pick. A Dreadguard's `/syl key rotate` moves **their own guild alone** to a new channel, away from the other Sylvanistas guilds: keep it for when the Guild Master can't be reached, and have them rotate for everyone soon after.
 
 **A guildmate whose key is grey** doesn't need a rotation: any officer online with the key answers their add-on by itself.
+
+**A whole guild without the key (1.4.0)**, e.g. a new Sylvanistas guild, or one whose officers were all offline at a rotation: one of its officers (rank 0-1) **clicks the grey key** (or `/syl key ask [name]`) and asks the **Guild Master**, **Gage Gloomvein** or **any Gloomvein**, who must be online. They get a pop-up and click **Check and send**: their add-on runs /who on the asker and whispers the key only if the asker is really in that guild and it's a Sylvanistas guild. The asker's add-on then hands it to their guild. Nobody types or sees the key.
 
 ### Send Screams
 | Scream | How |
@@ -422,6 +427,7 @@ that player alone. Only the keeper, the Guild Master and the moderators can ask.
 | `/syl screams` | all | the Screams tab |
 | `/syl voice on/off` | all | polls in a window, or in chat only |
 | `/syl lfg …`, `/syl week` | all | the Board, the week |
+| `/syl dungeon`, `/syl dungeon ask on` / `off`, `/syl dungeon test` | all | the Group Finder; role checks on or off; preview a role check |
 | `/syl camp [note]` / `off` | all | drop your camp / take it down |
 | `/syl craft <item>` | all | who can make it |
 | `/syl inspect` | all | the Regalia tab |
@@ -433,6 +439,7 @@ that player alone. Only the keeper, the Guild Master and the moderators can ask.
 | `/syl gather` | Dark Rangers, Dreadguards | Gathering |
 | `/syl key <secret>` | Dreadguards, Dark Rangers | seal the channel |
 | `/syl key rotate` | Guild Master | new channel key |
+| `/syl key ask [name]` | officers of a guild without the key | ask the Guild Master, Gage or a Gloomvein for it |
 | `/syl pin <text>` | Guild Master, Banshees | pin a line for 2 hours |
 | `/syl netoff <name>: <reason>` | Guild Master, Dreadguards, Banshees | hide a player from all addon screens |
 | `/syl released` | addon keeper | mark the version CurseForge approved |

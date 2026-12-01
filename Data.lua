@@ -548,6 +548,7 @@ function Data.SampleEvening(now)
 	local loginAt = ns.Comm and ns.Comm.loginAt
 	if loginAt and now - loginAt < Data.CROWN_AFTER then return false end
 	local s = Data.Summary()
+	ns.SafeCall("daily record", Data.RecordDay, now, s)
 	local e = evening
 	if e.samples == 0 then e.since = now end
 	e.samples, e.t, e.online = e.samples + 1, now, s.online
@@ -566,6 +567,46 @@ function Data.SampleEvening(now)
 		if not z.peak or n > z.peak then z.peak = n end
 	end
 	return true
+end
+
+-- 1.4.0 (the user, 2026-11-30): a day's record for the Crypt's chart, kept on this computer for
+-- Data.HISTORY_DAYS days (ns.rdb.daily["YYYY-MM-DD"] = { main, alt, peak, peakAt }): the house guilds'
+-- members (<Sylvanistas> and its alt guild, their latest count that day) and the most Sylvanistas
+-- players online at once that day (the census total, Data.Summary's online). Updated with Tonight's
+-- count, once a minute after the census is rebuilt; a day this client wasn't online is missing.
+Data.HISTORY_DAYS = 30
+function Data.DayKey(t) return date("%Y-%m-%d", t) end
+function Data.RecordDay(now, s)
+	local r = ns.rdb
+	if not r or type(date) ~= "function" then return end
+	r.daily = type(r.daily) == "table" and r.daily or {}
+	local key = Data.DayKey(now)
+	local d = type(r.daily[key]) == "table" and r.daily[key] or {}
+	r.daily[key] = d
+	for _, e in ipairs(s.guilds or {}) do
+		-- (The count the page shows, fresh or not: a house guild nobody reports for right now, greyed on
+		-- the page, keeps its last count, the user, 2026-11-30.)
+		if e.g and tonumber(e.g.total) then
+			if ns.IsKingGuild(e.name) then d.main = e.g.total
+			elseif ns.IsAltGuild(e.name) then d.alt = e.g.total end
+		end
+	end
+	if not d.peak or (s.online or 0) > d.peak then d.peak, d.peakAt = s.online or 0, now end
+	-- Past HISTORY_DAYS: forgotten.
+	local oldest = Data.DayKey(now - (Data.HISTORY_DAYS - 1) * 86400)
+	for k in pairs(r.daily) do
+		if type(k) ~= "string" or k < oldest then r.daily[k] = nil end
+	end
+end
+-- The days kept, oldest first: { { key, main, alt, peak } ... }.
+function Data.Days()
+	local out = {}
+	for k, d in pairs(ns.rdb and type(ns.rdb.daily) == "table" and ns.rdb.daily or {}) do
+		if type(k) == "string" and type(d) == "table" then out[#out + 1] = { key = k, main = d.main, alt = d.alt, peak = d.peak } end
+	end
+	table.sort(out, function(a, b) return a.key < b.key end)
+	while #out > Data.HISTORY_DAYS do table.remove(out, 1) end
+	return out
 end
 
 -- A zone's count now and how it moved since the first sample (nil before any sample).

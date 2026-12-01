@@ -178,6 +178,7 @@ local function Pattern(fmt)
 end
 local RARE_COLORS = { ff0070dd = true, ffa335ee = true, ffff8000 = true, ffe6cc80 = true }
 function Log.OnLoot(text)
+	if ns.IsSecret(text) then return end -- (1.4.0, bug 4)
 	if not run or type(text) ~= "string" then return end
 	local mine
 	for _, fmt in ipairs({ LOOT_ITEM_SELF, LOOT_ITEM_SELF_MULTIPLE }) do
